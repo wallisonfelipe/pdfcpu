@@ -1973,7 +1973,12 @@ type xrefRepairState struct {
 
 func processXRefRepairLine(c context.Context, ctx *model.Context, state *xrefRepairState, line string, length, eolCount int, offExtra int64, incr int) (bool, error) {
 	if !state.withinXref {
-		return false, nil
+		// A trailer may survive a missing or garbled xref keyword.
+		// Its Encrypt, ID and Info entries are not part of any object.
+		if state.withinObj || !strings.HasPrefix(line, "trailer") {
+			return false, nil
+		}
+		state.withinXref = true
 	}
 
 	state.offset += int64(length + eolCount)

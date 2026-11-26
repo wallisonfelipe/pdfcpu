@@ -285,3 +285,72 @@ func TestEncryptedXRefReconstruction(t *testing.T) {
 		})
 	}
 }
+
+func encryptedXRefSectionBounds(t *testing.T, bb []byte) (int, int) {
+	t.Helper()
+
+	i := bytes.LastIndex(bb, []byte("\nxref\n"))
+	j := bytes.LastIndex(bb, []byte("\ntrailer"))
+	if i < 0 || j < i {
+		t.Fatal("missing xref section")
+	}
+	return i + 1, j + 1
+}
+
+// dropEncryptedXRefSection removes the xref section and keeps the trailer.
+func dropEncryptedXRefSection(t *testing.T, bb []byte) []byte {
+	t.Helper()
+
+	i, j := encryptedXRefSectionBounds(t, bb)
+	return append(bytes.Clone(bb[:i]), bb[j:]...)
+}
+
+// garbleEncryptedXRefKeyword overwrites the xref keyword and keeps the trailer.
+func garbleEncryptedXRefKeyword(t *testing.T, bb []byte) []byte {
+	t.Helper()
+
+	i, _ := encryptedXRefSectionBounds(t, bb)
+	repaired := bytes.Clone(bb)
+	copy(repaired[i:], "xxxx")
+	return repaired
+}
+
+// TestEncryptedXRefReconstructionWithoutXRefKeyword verifies the trailer Encrypt entry
+// is honored when the xref section is gone and the file is rebuilt by scanning objects.
+func TestEncryptedXRefReconstructionWithoutXRefKeyword(t *testing.T) {
+	tests := []encryptedXRefTestCase{
+		{name: "rc4-40-empty-user-password", keyLength: 40},
+		{name: "aes-128-user-password", aes: true, keyLength: 128, userPW: "user"},
+	}
+
+	corruptions := []struct {
+		name    string
+		corrupt func(*testing.T, []byte) []byte
+	}{
+		{"missing-xref-section", dropEncryptedXRefSection},
+		{"garbled-xref-keyword", garbleEncryptedXRefKeyword},
+	}
+
+	for _, tc := range tests {
+		for _, cr := range corruptions {
+			t.Run(tc.name+"/"+cr.name, func(t *testing.T) {
+				clean, _, content := encryptedXRefFixture(t, tc)
+				repaired := cr.corrupt(t, clean)
+
+				assertEncryptedXRefState(t, readEncryptedXRefState(t, repaired, tc.userPW), content, true)
+
+				dir := t.TempDir()
+				repairedFile := filepath.Join(dir, "repaired.pdf")
+				writeEncryptedXRefFixture(t, repairedFile, repaired)
+				assertEncryptedMergeRejected(t, repairedFile, filepath.Join(dir, "merge-repaired.pdf"))
+
+				if tc.userPW != "" {
+					_, err := ReadContext(t.Context(), bytes.NewReader(repaired), encryptedXRefReadConfig(""))
+					if !errors.Is(err, pdfcpu.ErrWrongPassword) {
+						t.Fatalf("got %v, want ErrWrongPassword", err)
+					}
+				}
+			})
+		}
+	}
+}
